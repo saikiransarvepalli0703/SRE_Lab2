@@ -1,7 +1,7 @@
 deploymentMode: SingleBinary
 
 loki:
-  auth_enabled: true
+  auth_enabled:  false
   useTestSchema: false
   commonConfig:
     replication_factor: 1
