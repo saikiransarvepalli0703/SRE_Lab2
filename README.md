@@ -1,91 +1,139 @@
-SRE_Lab
-Hands-on SRE lab: run Prometheus and Grafana on a local k3d (k3s in Docker) Kubernetes cluster, inside a GitHub Codespace. No cloud account needed.
+SRE Lab 2: Kubernetes Log Monitoring with Grafana Alloy, Loki & Grafana
+Kubernetes Helm Grafana Loki Codespaces
 
+A hands-on lab that builds a complete log-monitoring pipeline on a local Kubernetes cluster, entirely inside a GitHub Codespace. It takes about 15 minutes and needs nothing installed on your machine.
+
+Table of contents
 Architecture
-GitHub Codespace
- └── Docker
-      └── k3d cluster: ai-devops-lab (1 server, 0 agents, Traefik disabled)
-           └── namespace: monitoring
-                ├── Prometheus  (prometheus-server.monitoring.svc.cluster.local)
-                └── Grafana     (port-forward → localhost:3000)
+Repository contents
+Prerequisites
+Quick start
+Step-by-step walkthrough
+Verify it works
+Configuration highlights
+Troubleshooting
+Cleanup
+Limitations and security notes
+Architecture
+discover and tail logs
 
-Grafana reads from Prometheus over the in-cluster DNS name above.
+push with labels
+namespace, pod, container
 
+LogQL queries
+
+port-forward 3000
+
+Kubernetes pods
+
+Grafana Alloy
+
+Loki
+
+Grafana
+
+You
+
+
+
+
+
+Component	Role
+k3d	Runs a lightweight k3s Kubernetes cluster in Docker
+Grafana Alloy	Discovers pods, attaches clean labels and ships their logs
+Loki	Stores and indexes the logs (single binary, filesystem storage)
+Grafana	UI for searching and visualising logs
 Repository contents
 File	Purpose
-README.md	This guide
-prometheus-values.yaml	Helm values for the Prometheus chart
-grafana-values.yaml	Helm values for the Grafana chart (includes the provisioned Prometheus data source)
+alloy-values.yaml	Alloy pipeline: discover pods → relabel → tail logs → push to Loki
+loki-values.yaml	Loki: 1 replica, no auth, tsdb schema v13, filesystem storage, port 3100
+grafana-values.yaml	Grafana: 1 replica, admin credentials, no persistence, pre-set datasources
+docs/	Screenshots used in this README
 Prerequisites
-A GitHub account with access to this repo
-A GitHub Codespace (Docker, kubectl and helm are available in it)
+A GitHub account with access to Codespaces
+Docker, kubectl and helm (all available in a Codespace)
 Quick start
-Run everything from the repo root (/workspaces/SRE_Lab).
+Open the repo in a Codespace (Code → Codespaces → Create codespace on main), then run:
 
-1. Install k3d
+# 1. Create a single-node cluster (Traefik disabled)
 curl -s https://raw.githubusercontent.com/k3d-io/k3d/main/install.sh | bash
-k3d version
-
-2. Create the cluster
 k3d cluster create ai-devops-lab \
-  --servers 1 \
-  --agents 0 \
+  --servers 1 --agents 0 \
   --k3s-arg "--disable=traefik@server:0"
 
-kubectl get nodes -o wide
-
-Expected: node k3d-ai-devops-lab-server-0 is Ready.
-
-3. Add Helm repositories
-helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+# 2. Add the Helm repo and namespace
 helm repo add grafana https://grafana.github.io/helm-charts
 helm repo update
-
-4. Create the namespace
 kubectl create namespace monitoring
 
-5. Install Prometheus
-helm upgrade --install prometheus prometheus-community/prometheus \
-  --namespace monitoring \
-  -f prometheus-values.yaml
+# 3. Install the stack
+helm upgrade --install alloy   grafana/alloy   -n monitoring -f alloy-values.yaml
+helm upgrade --install loki    grafana/loki    -n monitoring -f loki-values.yaml --set loki.useTestSchema=false
+kubectl rollout status statefulset/loki -n monitoring --timeout=300s
+helm upgrade --install grafana grafana/grafana -n monitoring -f grafana-values.yaml
 
-Verify the in-cluster URL:
+# 4. Open Grafana on port 3000
+nohup kubectl port-forward -n monitoring deployment/grafana 3000:3000 > /tmp/grafana-pf.log 2>&1 &
 
-kubectl get svc prometheus-server -n monitoring \
-  -o jsonpath='http://{.metadata.name}.{.metadata.namespace}.svc.cluster.local{"\n"}'
+Open port 3000 from the Codespaces Ports tab and sign in with admin / admin123.
 
-6. Install Grafana
-helm upgrade --install grafana grafana/grafana \
-  --namespace monitoring \
-  -f grafana-values.yaml
+Step-by-step walkthrough
+1. Open the Codespace
+Codespace
 
-7. Get the Grafana admin password
-kubectl get secret --namespace monitoring grafana \
-  -o jsonpath="{.data.admin-password}" | base64 --decode ; echo
+2. Create the cluster
+Install k3d, then create the ai-devops-lab cluster and confirm the node is Ready with kubectl get nodes -o wide.
 
-Username: admin
+k3d cluster
 
-8. Open Grafana
-kubectl port-forward -n monitoring deployment/grafana 3000:3000
+3. Install Alloy and Loki
+Each release should show STATUS: deployed.
 
-In VS Code open the Ports tab, click the browser link for port 3000, and log in.
+Alloy and Loki install
 
-9. Verify
-Connections → Data sources → Prometheus shows a Provisioned data source with URL http://prometheus-server.monitoring.svc.cluster.local.
-Explore → Prometheus, switch to Code, run up. Series with value 1 are healthy targets.
-Drilldown → Metrics lists all collected metrics.
+4. Install Grafana and check services
+After installing Grafana, kubectl get svc -n monitoring should list alloy, grafana and the loki* services.
+
+Services and port-forward
+
+5. Log in to Grafana
+Grafana login
+
+6. Choose the Loki datasource
+Go to Explore and pick Loki.
+
+Explore datasource picker
+
+7. Query the logs
+Run:
+
+{namespace="monitoring"}
+
+Logs and labels
+
+Verify it works
+helm list -n monitoring              # alloy, loki, grafana -> deployed
+kubectl get pods,svc -n monitoring   # pods Running
+
+In Grafana Explore you should see a Logs volume chart and log lines. The Fields panel lists the labels Alloy added: namespace, pod, container, job, instance, service_name and detected_level.
+
+Configuration highlights
+Alloy converts raw Kubernetes metadata (__meta_kubernetes_*) into queryable Loki labels, so you can filter with {namespace="monitoring"} or {pod="loki-0"}.
+Loki is reached by Grafana directly at http://loki.monitoring.svc.cluster.local:3100, bypassing loki-gateway.
+Grafana pre-registers Prometheus, Loki and Tempo datasources on boot.
 Troubleshooting
-Symptom	Fix
-open .../prometheus-values.yaml: no such file or directory	Wrong path. Use -f prometheus-values.yaml from the repo root, or /workspaces/SRE_Lab/...
-Grafana page won't load	Re-run the port-forward command and reopen port 3000 from the Ports tab
-Data source is read-only in the UI	It is provisioned; edit grafana-values.yaml and re-run helm upgrade --install grafana ...
-Metrics disappear after a pod restart	Persistence is disabled in this lab; enable it in the values file if needed
-this chart is deprecated warning (Grafana)	Expected; the install still succeeds
-Cluster missing after Codespace rebuild	Repeat steps 2–8
+Symptom	What to try
+Pods not Running	kubectl describe pod <name> -n monitoring
+Loki install times out	kubectl rollout status statefulset/loki -n monitoring and check events
+Grafana won't load	Check the port-forward: cat /tmp/grafana-pf.log; restart the command from step 4
+No logs in Explore	Widen the time range; confirm the Alloy pod is running; check the Loki datasource URL
+Helm says chart is deprecated	Expected warning for grafana/grafana; the lab still works
 Cleanup
+pkill -f "kubectl port-forward"
 k3d cluster delete ai-devops-lab
 
-Next steps
-Import a Kubernetes dashboard into Grafana
-Add an alert rule on up == 0
-Enable persistent volumes for Prometheus
+Limitations and security notes
+admin / admin123 is for this throw-away lab only. Never reuse it.
+Persistence is disabled: logs and Grafana settings are lost when pods restart.
+Prometheus and Tempo datasources are configured, but only Alloy, Loki and Grafana are installed here, so they return no data.
+Loki runs with auth_enabled: false and no TLS. Do not expose it publicly.
